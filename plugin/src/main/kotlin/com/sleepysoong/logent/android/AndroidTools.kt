@@ -32,10 +32,7 @@ internal class AndroidTools(private val hostProvider: () -> PluginHost?) {
     internal fun requireContext(): Context = contextOrNull()
         ?: throw IllegalStateException("Android 호스트에 연결되지 않았어요. Logent Android 앱에서 실행해 주세요.")
 
-    internal fun missingHost(): ToolResult = ToolResult(
-        "Android 호스트에 연결되지 않았어요. Logent Android 앱에서 실행해 주세요.",
-        isError = true,
-    )
+    internal fun missingHost(): ToolResult = MISSING_HOST_RESULT
 
     internal fun isPermissionGranted(permission: String): Boolean =
         contextOrNull()?.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
@@ -45,9 +42,9 @@ internal class AndroidTools(private val hostProvider: () -> PluginHost?) {
      * 거부되면 기능별 설정 안내를 오류로 돌려줘요.
      */
     internal suspend fun ensurePermission(permission: String, guidance: String): ToolResult? {
-        val context = contextOrNull() ?: return missingHost()
+        val host = hostOrNull() ?: return MISSING_HOST_RESULT
+        val context = host.androidContext as? Context ?: return MISSING_HOST_RESULT
         if (context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) return null
-        val host = hostOrNull() ?: return missingHost()
         host.requestAndroidPermission(permission)
         if (context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) return null
         return ToolResult(
@@ -57,17 +54,9 @@ internal class AndroidTools(private val hostProvider: () -> PluginHost?) {
     }
 
     /** WRITE_SETTINGS는 런타임 권한이 아니라 특수 권한이라 별도 안내가 필요해요. */
-    internal fun canWriteSystemSettings(): Boolean {
-        val context = contextOrNull() ?: return false
-        return Settings.System.canWrite(context)
-    }
+    internal fun canWriteSystemSettings(context: Context): Boolean = Settings.System.canWrite(context)
 
-    internal fun writeSettingsDenied(): ToolResult = ToolResult(
-        "시스템 설정 변경 권한이 없어 이 값을 바꿀 수 없어요. " +
-            "설정 → 앱 → 특수 권한 → 시스템 설정 변경에서 Logent를 허용해 주세요. " +
-            "(android.settings.action.MANAGE_WRITE_SETTINGS)",
-        isError = true,
-    )
+    internal fun writeSettingsDenied(): ToolResult = WRITE_SETTINGS_DENIED_RESULT
 
     /**
      * 계획을 실제 Intent로 만들어 실행해요. 실행에 성공하면 null, 실패하면 오류를 돌려줘요.
@@ -97,11 +86,18 @@ internal class AndroidTools(private val hostProvider: () -> PluginHost?) {
     internal fun startOrResult(plan: IntentPlan, successMessage: String): ToolResult =
         start(plan) ?: ToolResult(successMessage)
 
-    internal fun torchState(): Pair<String?, Boolean> = torchCameraId to torchEnabled
+    internal fun rememberedTorchCameraId(): String? = torchCameraId
+
+    internal fun isTorchRememberedOn(): Boolean = torchEnabled
 
     internal fun rememberTorch(cameraId: String, enabled: Boolean) {
         torchCameraId = cameraId
         torchEnabled = enabled
+    }
+
+    internal fun clearTorchCamera() {
+        torchCameraId = null
+        torchEnabled = false
     }
 
     /**
@@ -127,6 +123,18 @@ internal class AndroidTools(private val hostProvider: () -> PluginHost?) {
         }
     }
 }
+
+private val MISSING_HOST_RESULT = ToolResult(
+    "Android 호스트에 연결되지 않았어요. Logent Android 앱에서 실행해 주세요.",
+    isError = true,
+)
+
+private val WRITE_SETTINGS_DENIED_RESULT = ToolResult(
+    "시스템 설정 변경 권한이 없어 이 값을 바꿀 수 없어요. " +
+        "설정 → 앱 → 특수 권한 → 시스템 설정 변경에서 Logent를 허용해 주세요. " +
+        "(android.settings.action.MANAGE_WRITE_SETTINGS)",
+    isError = true,
+)
 
 internal fun toolError(message: String): ToolResult = ToolResult(message, isError = true)
 

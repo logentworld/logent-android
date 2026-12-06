@@ -16,8 +16,9 @@ import android.os.StatFs
 import android.os.SystemClock
 import com.sleepysoong.logent.plugin.ToolResult
 import com.sleepysoong.logent.plugin.text
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.TimeZone
 import kotlinx.serialization.json.JsonObject
@@ -59,6 +60,7 @@ private fun AndroidTools.deviceInfo(context: Context): ToolResult {
     } else {
         0
     }
+    val uptimeMs = SystemClock.elapsedRealtime()
     val payload = buildJsonObject {
         put("manufacturer", Build.MANUFACTURER)
         put("brand", Build.BRAND)
@@ -68,8 +70,8 @@ private fun AndroidTools.deviceInfo(context: Context): ToolResult {
         put("androidRelease", Build.VERSION.RELEASE)
         put("sdkInt", Build.VERSION.SDK_INT)
         put("securityPatch", Build.VERSION.SECURITY_PATCH)
-        put("uptimeMs", SystemClock.elapsedRealtime())
-        put("uptime", formatDuration(SystemClock.elapsedRealtime()))
+        put("uptimeMs", uptimeMs)
+        put("uptime", formatDuration(uptimeMs))
         put("locale", Locale.getDefault().toLanguageTag())
         put("timezone", TimeZone.getDefault().id)
         put(
@@ -191,19 +193,20 @@ private fun AndroidTools.networkStatus(context: Context): ToolResult {
                 put("message", "활성 네트워크의 기능 정보를 읽지 못했어요.")
             }.toString(),
         )
+    val isVpn = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
     val transports = buildJsonArray {
         if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) add("wifi")
         if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) add("cellular")
         if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) add("ethernet")
         if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)) add("bluetooth")
-        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) add("vpn")
+        if (isVpn) add("vpn")
     }
     val payload = buildJsonObject {
         put("connected", true)
         put("transports", transports)
         put("validated", capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
         put("metered", !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
-        put("vpn", capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+        put("vpn", isVpn)
         put("downstreamKbps", capabilities.linkDownstreamBandwidthKbps)
         put("upstreamKbps", capabilities.linkUpstreamBandwidthKbps)
     }
@@ -214,8 +217,10 @@ private fun AndroidTools.sensorList(context: Context): ToolResult {
     val manager = context.getSystemService(SensorManager::class.java)
         ?: return toolError("센서 서비스를 사용할 수 없어요.")
     val sensors = manager.getSensorList(Sensor.TYPE_ALL)
+    val limit = minOf(sensors.size, MAX_SENSOR_ITEMS)
     val payload = buildJsonArray {
-        sensors.take(100).forEach { sensor ->
+        for (index in 0 until limit) {
+            val sensor = sensors[index]
             add(
                 buildJsonObject {
                     put("name", sensor.name)
@@ -271,8 +276,9 @@ internal fun AndroidTools.dndStatus(context: Context): ToolResult {
     val payload = buildJsonObject {
         put("accessGranted", access)
         if (access) {
-            put("filter", interruptionFilterLabel(manager.currentInterruptionFilter))
-            put("filterCode", manager.currentInterruptionFilter)
+            val filter = manager.currentInterruptionFilter
+            put("filter", interruptionFilterLabel(filter))
+            put("filterCode", filter)
         } else {
             put("filter", null as String?)
             put(
@@ -314,6 +320,11 @@ internal suspend fun AndroidTools.notifications(arguments: JsonObject): ToolResu
 }
 
 
+private const val MAX_SENSOR_ITEMS = 100
+
+private val TIMESTAMP_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ROOT)
+
 /** SMS·일정·미디어 시각을 사람이 읽는 형식으로 바꿔요. */
-internal fun formatTimestamp(epochMs: Long): String =
-    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(epochMs))
+internal fun formatTimestamp(epochMs: Long, zone: ZoneId = ZoneId.systemDefault()): String =
+    TIMESTAMP_FORMATTER.format(Instant.ofEpochMilli(epochMs).atZone(zone))

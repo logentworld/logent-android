@@ -9,6 +9,7 @@ import android.telephony.SmsManager
 import com.sleepysoong.logent.plugin.ToolResult
 import com.sleepysoong.logent.plugin.text
 import com.sleepysoong.logent.plugin.integer
+import java.time.ZoneId
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -34,37 +35,44 @@ private suspend fun AndroidTools.searchContacts(context: Context, arguments: Jso
     }
     val limit = (arguments.integer("limit") ?: DEFAULT_CONTACT_LIMIT).coerceIn(1, MAX_CONTACT_LIMIT)
     ensureContactsPermission()?.let { return it }
-    val clauses = mutableListOf<String>()
-    val selectionArgs = mutableListOf<String>()
-    if (name != null) {
-        clauses += "display_name LIKE ?"
-        selectionArgs += "%$name%"
+    val namePattern = name?.let { "%$it%" }
+    val phonePattern = phone?.let { "%${normalizePhoneAddress(it) ?: it}%" }
+    val selection: String
+    val selectionArgs: Array<String>
+    when {
+        namePattern != null && phonePattern != null -> {
+            selection = "display_name LIKE ? OR data1 LIKE ?"
+            selectionArgs = arrayOf(namePattern, phonePattern)
+        }
+        namePattern != null -> {
+            selection = "display_name LIKE ?"
+            selectionArgs = arrayOf(namePattern)
+        }
+        phonePattern != null -> {
+            selection = "data1 LIKE ?"
+            selectionArgs = arrayOf(phonePattern)
+        }
+        else -> return toolError("name이나 phone 중 하나는 필요해요.")
     }
-    if (phone != null) {
-        clauses += "data1 LIKE ?"
-        selectionArgs += "%${normalizePhoneAddress(phone) ?: phone}%"
-    }
-    val projection = arrayOf("display_name", "data1", "contact_id")
     val cursor = context.contentResolver.query(
         ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-        projection,
-        clauses.joinToString(" OR "),
-        selectionArgs.toTypedArray(),
+        CONTACTS_PROJECTION,
+        selection,
+        selectionArgs,
         "display_name ASC",
     ) ?: return toolError("연락처 공급자에 질의하지 못했어요. 기기 정책을 확인해 주세요.")
 
-    val seen = mutableSetOf<String>()
-    val results = buildJsonArray {
-        cursor.use { rows ->
-            val nameIndex = rows.getColumnIndexOrThrow("display_name")
-            val numberIndex = rows.getColumnIndexOrThrow("data1")
-            val idIndex = rows.getColumnIndexOrThrow("contact_id")
+    val results = cursor.use { rows ->
+        val nameIndex = rows.getColumnIndexOrThrow("display_name")
+        val numberIndex = rows.getColumnIndexOrThrow("data1")
+        val idIndex = rows.getColumnIndexOrThrow("contact_id")
+        val seen = HashSet<String>(limit * 2)
+        buildJsonArray {
             var count = 0
             while (count < limit && rows.moveToNext()) {
                 val contactId = rows.getLong(idIndex)
                 val number = rows.getString(numberIndex).orEmpty()
-                val key = "$contactId|$number"
-                if (!seen.add(key)) continue
+                if (!seen.add("$contactId|$number")) continue
                 add(
                     buildJsonObject {
                         put("contactId", contactId)
@@ -78,7 +86,7 @@ private suspend fun AndroidTools.searchContacts(context: Context, arguments: Jso
     }
     return ToolResult(
         buildJsonObject {
-            put("count", seen.size)
+            put("count", results.size)
             put("contacts", results)
         }.toString(),
     )
@@ -135,23 +143,23 @@ private suspend fun AndroidTools.listEvents(context: Context, arguments: JsonObj
     val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
     ContentUris.appendId(builder, range.from)
     ContentUris.appendId(builder, range.to)
-    val projection = arrayOf("title", "begin", "end", "allDay", "eventLocation", "calendar_displayName")
     val cursor = context.contentResolver.query(
         builder.build(),
-        projection,
+        CALENDAR_PROJECTION,
         null,
         null,
         "begin ASC",
     ) ?: return toolError("캘린더 공급자에 질의하지 못했어요. 기기 정책을 확인해 주세요.")
 
-    val results = buildJsonArray {
-        cursor.use { rows ->
-            val titleIndex = rows.getColumnIndexOrThrow("title")
-            val beginIndex = rows.getColumnIndexOrThrow("begin")
-            val endIndex = rows.getColumnIndexOrThrow("end")
-            val allDayIndex = rows.getColumnIndexOrThrow("allDay")
-            val locationIndex = rows.getColumnIndexOrThrow("eventLocation")
-            val calendarIndex = rows.getColumnIndexOrThrow("calendar_displayName")
+    val zone = ZoneId.systemDefault()
+    val results = cursor.use { rows ->
+        val titleIndex = rows.getColumnIndexOrThrow("title")
+        val beginIndex = rows.getColumnIndexOrThrow("begin")
+        val endIndex = rows.getColumnIndexOrThrow("end")
+        val allDayIndex = rows.getColumnIndexOrThrow("allDay")
+        val locationIndex = rows.getColumnIndexOrThrow("eventLocation")
+        val calendarIndex = rows.getColumnIndexOrThrow("calendar_displayName")
+        buildJsonArray {
             var count = 0
             while (count < limit && rows.moveToNext()) {
                 val begin = rows.getLong(beginIndex)
@@ -161,8 +169,8 @@ private suspend fun AndroidTools.listEvents(context: Context, arguments: JsonObj
                         put("title", rows.getString(titleIndex).orEmpty())
                         put("start", begin)
                         put("end", end)
-                        put("startText", formatTimestamp(begin))
-                        put("endText", formatTimestamp(end))
+                        put("startText", formatTimestamp(begin, zone))
+                        put("endText", formatTimestamp(end, zone))
                         put("allDay", rows.getInt(allDayIndex) != 0)
                         put("location", rows.getString(locationIndex).orEmpty())
                         put("calendar", rows.getString(calendarIndex).orEmpty())
@@ -228,17 +236,23 @@ private suspend fun AndroidTools.listSms(context: Context, arguments: JsonObject
     val thread = arguments.long("thread")
     val address = arguments.text("address")?.trim()?.takeIf { it.isNotEmpty() }
     val limit = (arguments.integer("limit") ?: DEFAULT_SMS_LIMIT).coerceIn(1, SMS_LIST_MAX)
-    val clauses = mutableListOf<String>()
-    val selectionArgs = mutableListOf<String>()
-    if (thread != null) {
-        if (thread < 0) return toolError("thread는 0 이상의 숫자여야 해요.")
-        clauses += "thread_id = ?"
-        selectionArgs += thread.toString()
-    }
-    if (address != null) {
+    if (thread != null && thread < 0) return toolError("thread는 0 이상의 숫자여야 해요.")
+    val selection: String?
+    val selectionArgs: Array<String>?
+    if (thread != null && address != null) {
         val normalized = normalizePhoneAddress(address) ?: address
-        clauses += "address LIKE ?"
-        selectionArgs += "%$normalized%"
+        selection = "thread_id = ? AND address LIKE ?"
+        selectionArgs = arrayOf(thread.toString(), "%$normalized%")
+    } else if (thread != null) {
+        selection = "thread_id = ?"
+        selectionArgs = arrayOf(thread.toString())
+    } else if (address != null) {
+        val normalized = normalizePhoneAddress(address) ?: address
+        selection = "address LIKE ?"
+        selectionArgs = arrayOf("%$normalized%")
+    } else {
+        selection = null
+        selectionArgs = null
     }
     ensurePermission(
         AndroidPermissions.READ_SMS,
@@ -247,18 +261,19 @@ private suspend fun AndroidTools.listSms(context: Context, arguments: JsonObject
     )?.let { return it }
     val cursor = context.contentResolver.query(
         Telephony.Sms.Inbox.CONTENT_URI,
-        arrayOf("address", "date", "body", "type"),
-        if (clauses.isEmpty()) null else clauses.joinToString(" AND "),
-        if (selectionArgs.isEmpty()) null else selectionArgs.toTypedArray(),
+        SMS_PROJECTION,
+        selection,
+        selectionArgs,
         "date DESC",
     ) ?: return toolError("문자 공급자에 질의하지 못했어요. 기기 정책을 확인해 주세요.")
 
-    val results = buildJsonArray {
-        cursor.use { rows ->
-            val addressIndex = rows.getColumnIndexOrThrow("address")
-            val dateIndex = rows.getColumnIndexOrThrow("date")
-            val bodyIndex = rows.getColumnIndexOrThrow("body")
-            val typeIndex = rows.getColumnIndexOrThrow("type")
+    val zone = ZoneId.systemDefault()
+    val results = cursor.use { rows ->
+        val addressIndex = rows.getColumnIndexOrThrow("address")
+        val dateIndex = rows.getColumnIndexOrThrow("date")
+        val bodyIndex = rows.getColumnIndexOrThrow("body")
+        val typeIndex = rows.getColumnIndexOrThrow("type")
+        buildJsonArray {
             var count = 0
             while (count < limit && rows.moveToNext()) {
                 val date = rows.getLong(dateIndex)
@@ -267,7 +282,7 @@ private suspend fun AndroidTools.listSms(context: Context, arguments: JsonObject
                     buildJsonObject {
                         put("address", rows.getString(addressIndex).orEmpty())
                         put("date", date)
-                        put("dateText", formatTimestamp(date))
+                        put("dateText", formatTimestamp(date, zone))
                         put("direction", smsDirection(rows.getInt(typeIndex)))
                         put("body", truncateBody(body))
                     },
@@ -325,6 +340,11 @@ private fun AndroidTools.composeSms(arguments: JsonObject): ToolResult {
         "문자 작성 화면을 열었어요. 전송은 사용자가 직접 확인해야 해요.",
     )
 }
+
+private val CONTACTS_PROJECTION = arrayOf("display_name", "data1", "contact_id")
+private val CALENDAR_PROJECTION =
+    arrayOf("title", "begin", "end", "allDay", "eventLocation", "calendar_displayName")
+private val SMS_PROJECTION = arrayOf("address", "date", "body", "type")
 
 private const val DEFAULT_CONTACT_LIMIT = 20
 private const val MAX_CONTACT_LIMIT = 50

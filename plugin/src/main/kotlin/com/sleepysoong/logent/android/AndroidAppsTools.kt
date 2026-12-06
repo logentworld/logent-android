@@ -2,6 +2,9 @@ package com.sleepysoong.logent.android
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.os.Build
 import com.sleepysoong.logent.plugin.ToolResult
 import com.sleepysoong.logent.plugin.text
 import com.sleepysoong.logent.plugin.integer
@@ -36,30 +39,55 @@ private data class InstalledApp(
     val system: Boolean,
 )
 
-@Suppress("DEPRECATION")
+private val APP_LABEL_COMPARATOR =
+    compareBy<InstalledApp, String>(String.CASE_INSENSITIVE_ORDER) { it.label }
+
+private fun installedPackages(manager: PackageManager): List<PackageInfo> =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        manager.getInstalledPackages(PackageManager.PackageInfoFlags.of(0L))
+    } else {
+        @Suppress("DEPRECATION")
+        manager.getInstalledPackages(0)
+    }
+
+private fun isPackageInstalled(manager: PackageManager, packageName: String): Boolean =
+    runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            manager.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0L))
+        } else {
+            @Suppress("DEPRECATION")
+            manager.getApplicationInfo(packageName, 0)
+        }
+    }.isSuccess
+
 private fun AndroidTools.listApps(context: Context, arguments: JsonObject): ToolResult {
     val limit = (arguments.integer("limit") ?: DEFAULT_APP_LIMIT).coerceIn(1, MAX_APP_LIMIT)
     val manager = context.packageManager
-    val entries = manager.getInstalledApplications(0).map { info ->
-        val versionName = runCatching {
-            manager.getPackageInfo(info.packageName, 0).versionName
-        }.getOrNull()
-        InstalledApp(
-            packageName = info.packageName,
-            label = manager.getApplicationLabel(info).toString(),
-            versionName = versionName,
-            system = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0,
+    // getInstalledPackages(0) 한 번으로 applicationInfo와 versionName을 함께 받아 패키지별 반복 IPC를 없애요.
+    val packages = installedPackages(manager)
+    val entries = ArrayList<InstalledApp>(packages.size)
+    for (pkg in packages) {
+        val info = pkg.applicationInfo ?: continue
+        entries.add(
+            InstalledApp(
+                packageName = info.packageName,
+                label = manager.getApplicationLabel(info).toString(),
+                versionName = pkg.versionName,
+                system = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0,
+            ),
         )
-    }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
-    val limited = entries.take(limit)
+    }
+    entries.sortWith(APP_LABEL_COMPARATOR)
+    val returned = minOf(limit, entries.size)
     val payload = buildJsonObject {
         put("total", entries.size)
-        put("returned", limited.size)
+        put("returned", returned)
         put("limit", limit)
         put(
             "apps",
             buildJsonArray {
-                limited.forEach { app ->
+                for (index in 0 until returned) {
+                    val app = entries[index]
                     add(
                         buildJsonObject {
                             put("package", app.packageName)
@@ -97,10 +125,9 @@ private fun AndroidTools.uninstallApp(context: Context, arguments: JsonObject): 
     val packageName = arguments.text("package")?.trim()
         ?: return toolError("package가 필요해요.")
     if (!isValidPackageName(packageName)) return toolError("패키지 이름 형식이 올바르지 않아요.")
-    val installed = runCatching {
-        context.packageManager.getApplicationInfo(packageName, 0)
-    }.isSuccess
-    if (!installed) return toolError("설치된 앱을 찾지 못했어요: $packageName")
+    if (!isPackageInstalled(context.packageManager, packageName)) {
+        return toolError("설치된 앱을 찾지 못했어요: $packageName")
+    }
     return startOrResult(
         uninstallPlan(packageName),
         "제거 확인 화면을 열었어요. 실제 제거는 사용자가 확인해야 해요.",

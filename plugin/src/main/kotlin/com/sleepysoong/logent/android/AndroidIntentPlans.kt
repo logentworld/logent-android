@@ -78,8 +78,10 @@ internal fun smsComposePlan(address: String?, body: String?): IntentPlan {
     return IntentPlan(
         action = AndroidIntents.ACTION_SENDTO,
         data = "sms:" + (target ?: ""),
-        extras = buildList {
-            if (!body.isNullOrEmpty()) add(IntentExtra.Text(AndroidIntents.EXTRA_SMS_BODY, body))
+        extras = if (body.isNullOrEmpty()) {
+            emptyList()
+        } else {
+            listOf(IntentExtra.Text(AndroidIntents.EXTRA_SMS_BODY, body))
         },
     )
 }
@@ -150,18 +152,43 @@ internal fun isPlayableMediaUri(uri: String?): Boolean {
 }
 
 internal fun mediaViewPlan(uri: String?): IntentPlan? {
-    if (!isPlayableMediaUri(uri)) return null
-    return IntentPlan(action = AndroidIntents.ACTION_VIEW, data = uri!!.trim())
+    val trimmed = uri?.trim() ?: return null
+    if (!trimmed.startsWith("content://") || trimmed.length <= "content://".length) return null
+    return IntentPlan(action = AndroidIntents.ACTION_VIEW, data = trimmed)
 }
 
-internal fun galleryPlan(): IntentPlan =
+private val GALLERY_PLAN =
     IntentPlan(action = AndroidIntents.ACTION_VIEW, data = AndroidIntents.IMAGES_CONTENT_URI)
-
-internal fun cameraPlan(): IntentPlan =
-    IntentPlan(action = AndroidIntents.ACTION_STILL_IMAGE_CAMERA)
-
-internal fun contactsOpenPlan(): IntentPlan =
+private val CAMERA_PLAN = IntentPlan(action = AndroidIntents.ACTION_STILL_IMAGE_CAMERA)
+private val CONTACTS_OPEN_PLAN =
     IntentPlan(action = AndroidIntents.ACTION_VIEW, data = AndroidIntents.CONTACTS_CONTENT_URI)
+private val MESSAGING_APP_PLAN = IntentPlan(
+    action = AndroidIntents.ACTION_MAIN,
+    categories = listOf(AndroidIntents.CATEGORY_APP_MESSAGING),
+)
+private val DND_SETTINGS_PLAN =
+    IntentPlan(action = AndroidIntents.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+
+private val STATIC_SETTINGS_PLANS: Map<String, IntentPlan> = mapOf(
+    "sound" to IntentPlan(action = AndroidIntents.ACTION_SOUND_SETTINGS),
+    "display" to IntentPlan(action = AndroidIntents.ACTION_DISPLAY_SETTINGS),
+    "battery" to IntentPlan(action = AndroidIntents.ACTION_BATTERY_SAVER_SETTINGS),
+    "security" to IntentPlan(action = AndroidIntents.ACTION_SECURITY_SETTINGS),
+    "location" to IntentPlan(action = AndroidIntents.ACTION_LOCATION_SOURCE_SETTINGS),
+    "wifi" to IntentPlan(action = AndroidIntents.ACTION_WIFI_SETTINGS),
+    "bluetooth" to IntentPlan(action = AndroidIntents.ACTION_BLUETOOTH_SETTINGS),
+    "apps" to IntentPlan(action = AndroidIntents.ACTION_APPLICATION_SETTINGS),
+    "dnd" to DND_SETTINGS_PLAN,
+    "accessibility" to IntentPlan(action = AndroidIntents.ACTION_ACCESSIBILITY_SETTINGS),
+    "developer" to IntentPlan(action = AndroidIntents.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+    "storage" to IntentPlan(action = AndroidIntents.ACTION_INTERNAL_STORAGE_SETTINGS),
+)
+
+internal fun galleryPlan(): IntentPlan = GALLERY_PLAN
+
+internal fun cameraPlan(): IntentPlan = CAMERA_PLAN
+
+internal fun contactsOpenPlan(): IntentPlan = CONTACTS_OPEN_PLAN
 
 /** 캘린더 앱을 오늘 날짜로 열어요. */
 internal fun calendarOpenPlan(now: Long): IntentPlan =
@@ -171,11 +198,7 @@ internal fun calendarOpenPlan(now: Long): IntentPlan =
     )
 
 /** 기본 문자 앱을 열어요. 특정 대화로 들어가지 않아요. */
-internal fun messagingAppPlan(): IntentPlan =
-    IntentPlan(
-        action = AndroidIntents.ACTION_MAIN,
-        categories = listOf(AndroidIntents.CATEGORY_APP_MESSAGING),
-    )
+internal fun messagingAppPlan(): IntentPlan = MESSAGING_APP_PLAN
 
 internal fun writeSettingsPlan(appPackage: String): IntentPlan =
     IntentPlan(
@@ -190,29 +213,20 @@ internal fun notificationSettingsPlan(target: String, appPackage: String): Inten
             action = AndroidIntents.ACTION_APP_NOTIFICATION_SETTINGS,
             extras = listOf(IntentExtra.Text(AndroidIntents.EXTRA_APP_PACKAGE, appPackage)),
         )
-        "dnd" -> IntentPlan(action = AndroidIntents.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+        "dnd" -> DND_SETTINGS_PLAN
         else -> null
     }
 
 /** `android_control`의 open_settings 대상을 시스템 설정 액션으로 바꿔요. */
-internal fun settingsPlan(key: String, appPackage: String): IntentPlan? = when (key.lowercase()) {
-    "sound" -> IntentPlan(action = AndroidIntents.ACTION_SOUND_SETTINGS)
-    "display" -> IntentPlan(action = AndroidIntents.ACTION_DISPLAY_SETTINGS)
-    "battery" -> IntentPlan(action = AndroidIntents.ACTION_BATTERY_SAVER_SETTINGS)
-    "security" -> IntentPlan(action = AndroidIntents.ACTION_SECURITY_SETTINGS)
-    "notifications" -> IntentPlan(
-        action = AndroidIntents.ACTION_APP_NOTIFICATION_SETTINGS,
-        extras = listOf(IntentExtra.Text(AndroidIntents.EXTRA_APP_PACKAGE, appPackage)),
-    )
-    "location" -> IntentPlan(action = AndroidIntents.ACTION_LOCATION_SOURCE_SETTINGS)
-    "wifi" -> IntentPlan(action = AndroidIntents.ACTION_WIFI_SETTINGS)
-    "bluetooth" -> IntentPlan(action = AndroidIntents.ACTION_BLUETOOTH_SETTINGS)
-    "apps" -> IntentPlan(action = AndroidIntents.ACTION_APPLICATION_SETTINGS)
-    "dnd" -> IntentPlan(action = AndroidIntents.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
-    "accessibility" -> IntentPlan(action = AndroidIntents.ACTION_ACCESSIBILITY_SETTINGS)
-    "developer" -> IntentPlan(action = AndroidIntents.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
-    "storage" -> IntentPlan(action = AndroidIntents.ACTION_INTERNAL_STORAGE_SETTINGS)
-    else -> null
+internal fun settingsPlan(key: String, appPackage: String): IntentPlan? {
+    val normalized = key.lowercase()
+    if (normalized == "notifications") {
+        return IntentPlan(
+            action = AndroidIntents.ACTION_APP_NOTIFICATION_SETTINGS,
+            extras = listOf(IntentExtra.Text(AndroidIntents.EXTRA_APP_PACKAGE, appPackage)),
+        )
+    }
+    return STATIC_SETTINGS_PLANS[normalized]
 }
 
 internal val SETTINGS_KEYS = listOf(

@@ -2,7 +2,6 @@ package com.sleepysoong.logent.android
 
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
-import java.util.Locale
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -48,19 +47,22 @@ internal fun permissionLabel(permission: String): String = when (permission) {
 
 internal enum class MediaKind { IMAGES, VIDEOS, AUDIO }
 
+private val MEDIA_IMAGES_PERMISSIONS = listOf(AndroidPermissions.READ_MEDIA_IMAGES)
+private val MEDIA_VIDEOS_PERMISSIONS = listOf(AndroidPermissions.READ_MEDIA_VIDEO)
+private val MEDIA_AUDIO_PERMISSIONS = listOf(AndroidPermissions.READ_MEDIA_AUDIO)
+private val LEGACY_STORAGE_PERMISSIONS = listOf(AndroidPermissions.READ_EXTERNAL_STORAGE)
+
 /**
  * Android 13(API 33)부터 MediaStore 읽기 권한이 유형별로 나뉘어요.
  * 12 이하에서는 예전 저장소 읽기 권한을 써요.
  */
 internal fun mediaReadPermissions(sdkInt: Int, kind: MediaKind): List<String> = when {
-    sdkInt >= 33 -> listOf(
-        when (kind) {
-            MediaKind.IMAGES -> AndroidPermissions.READ_MEDIA_IMAGES
-            MediaKind.VIDEOS -> AndroidPermissions.READ_MEDIA_VIDEO
-            MediaKind.AUDIO -> AndroidPermissions.READ_MEDIA_AUDIO
-        },
-    )
-    else -> listOf(AndroidPermissions.READ_EXTERNAL_STORAGE)
+    sdkInt >= 33 -> when (kind) {
+        MediaKind.IMAGES -> MEDIA_IMAGES_PERMISSIONS
+        MediaKind.VIDEOS -> MEDIA_VIDEOS_PERMISSIONS
+        MediaKind.AUDIO -> MEDIA_AUDIO_PERMISSIONS
+    }
+    else -> LEGACY_STORAGE_PERMISSIONS
 }
 
 internal const val MAX_SMS_BODY_LENGTH = 1000
@@ -78,15 +80,30 @@ internal sealed interface SmsRequest {
  * 문자로 보낼 수 없는 형식은 null을 돌려줘요.
  */
 internal fun normalizePhoneAddress(raw: String?): String? {
-    val trimmed = raw?.trim().orEmpty()
-    if (trimmed.isEmpty()) return null
-    val hasPlus = trimmed.startsWith("+")
-    val digits = trimmed.drop(if (hasPlus) 1 else 0)
-        .filterNot { it.isWhitespace() || it == '-' || it == '(' || it == ')' || it == '.' }
-    if (digits.isEmpty() || digits.length > 20) return null
-    if (digits.any { !it.isDigit() }) return null
-    if (digits.length < 3) return null
-    return (if (hasPlus) "+" else "") + digits
+    if (raw == null) return null
+    var start = 0
+    var end = raw.length
+    while (start < end && raw[start].isWhitespace()) start++
+    while (end > start && raw[end - 1].isWhitespace()) end--
+    if (start == end) return null
+
+    val hasPlus = raw[start] == '+'
+    val buffer = StringBuilder(end - start)
+    if (hasPlus) {
+        buffer.append('+')
+        start++
+    }
+    var digitCount = 0
+    for (index in start until end) {
+        val ch = raw[index]
+        if (ch.isWhitespace() || ch == '-' || ch == '(' || ch == ')' || ch == '.') continue
+        if (!ch.isDigit()) return null
+        digitCount++
+        if (digitCount > 20) return null
+        buffer.append(ch)
+    }
+    if (digitCount < 3) return null
+    return buffer.toString()
 }
 
 /** 문자 전송 전에 번호·본문을 검증해요. 빈 전송이나 잘못된 번호를 그대로 보내지 않아요. */
@@ -106,25 +123,42 @@ internal fun validateSms(to: String?, body: String?): SmsRequest {
  * 형식이 다르면 null을 돌려주고 임의의 색으로 대체하지 않아요.
  */
 internal fun parseColorHex(raw: String?): Int? {
-    val text = raw?.trim() ?: return null
-    if (!text.startsWith("#")) return null
-    val hex = text.substring(1)
-    if (hex.isEmpty() || hex.any { !it.isHexDigit() }) return null
-    return when (hex.length) {
+    if (raw == null) return null
+    var start = 0
+    var end = raw.length
+    while (start < end && raw[start].isWhitespace()) start++
+    while (end > start && raw[end - 1].isWhitespace()) end--
+    if (start >= end || raw[start] != '#') return null
+
+    val hexStart = start + 1
+    val hexLength = end - hexStart
+    return when (hexLength) {
         3 -> {
-            val red = hex[0].digitToInt(16) * 17
-            val green = hex[1].digitToInt(16) * 17
-            val blue = hex[2].digitToInt(16) * 17
-            (0xFF shl 24) or (red shl 16) or (green shl 8) or blue
+            val r = hexDigitValue(raw[hexStart])
+            val g = hexDigitValue(raw[hexStart + 1])
+            val b = hexDigitValue(raw[hexStart + 2])
+            if (r < 0 || g < 0 || b < 0) return null
+            (0xFF shl 24) or ((r * 17) shl 16) or ((g * 17) shl 8) or (b * 17)
         }
-        6 -> (0xFF000000L or hex.toLong(16)).toInt()
-        8 -> hex.toLong(16).toInt()
+        6, 8 -> {
+            var value = 0
+            for (index in hexStart until end) {
+                val digit = hexDigitValue(raw[index])
+                if (digit < 0) return null
+                value = (value shl 4) or digit
+            }
+            if (hexLength == 6) (0xFF shl 24) or value else value
+        }
         else -> null
     }
 }
 
-private fun Char.isHexDigit(): Boolean =
-    this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
+private fun hexDigitValue(ch: Char): Int = when (ch) {
+    in '0'..'9' -> ch - '0'
+    in 'a'..'f' -> ch - 'a' + 10
+    in 'A'..'F' -> ch - 'A' + 10
+    else -> -1
+}
 
 internal data class EpochRange(val from: Long, val to: Long)
 
@@ -175,17 +209,18 @@ internal fun resolveEventRange(
 internal fun truncateBody(text: String, max: Int = SMS_LIST_BODY_LIMIT): String =
     if (text.length <= max) text else text.take(max).trimEnd() + "…"
 
+private val BYTE_UNITS = arrayOf("KiB", "MiB", "GiB", "TiB", "PiB")
+
 internal fun formatBytes(bytes: Long): String {
-    if (bytes < 0) return "$bytes B"
     if (bytes < 1024) return "$bytes B"
-    val units = arrayOf("KiB", "MiB", "GiB", "TiB", "PiB")
     var value = bytes.toDouble()
     var unit = -1
-    while (value >= 1024 && unit < units.lastIndex) {
-        value /= 1024
+    while (value >= 1024.0 && unit < BYTE_UNITS.lastIndex) {
+        value /= 1024.0
         unit++
     }
-    return String.format(Locale.US, "%.1f %s", value, units[unit])
+    val tenths = Math.round(value * 10.0)
+    return "${tenths / 10}.${tenths % 10} ${BYTE_UNITS[unit]}"
 }
 
 internal fun formatDuration(ms: Long): String {
@@ -196,12 +231,18 @@ internal fun formatDuration(ms: Long): String {
     val hours = seconds / 3_600
     seconds %= 3_600
     val minutes = seconds / 60
-    val parts = buildList {
-        if (days > 0) add("${days}일")
-        if (hours > 0) add("${hours}시간")
-        if (minutes > 0) add("${minutes}분")
+    if (days == 0L && hours == 0L && minutes == 0L) return "1분 미만"
+    return buildString {
+        if (days > 0) append(days).append('일')
+        if (hours > 0) {
+            if (isNotEmpty()) append(' ')
+            append(hours).append("시간")
+        }
+        if (minutes > 0) {
+            if (isNotEmpty()) append(' ')
+            append(minutes).append('분')
+        }
     }
-    return if (parts.isEmpty()) "1분 미만" else parts.joinToString(" ")
 }
 
 /** Sensor.TYPE_* 값을 읽기 쉬운 이름으로 바꿔요. 모르는 값은 숫자를 그대로 남겨요. */
