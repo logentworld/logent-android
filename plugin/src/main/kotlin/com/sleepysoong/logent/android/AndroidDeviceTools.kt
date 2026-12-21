@@ -299,7 +299,7 @@ private fun interruptionFilterLabel(filter: Int): String = when (filter) {
     else -> "알 수 없음"
 }
 
-/** `android_notifications`의 읽기 전용 구현이에요. */
+/** `android_notifications`의 구현이에요. */
 internal suspend fun AndroidTools.notifications(arguments: JsonObject): ToolResult = safe {
     val context = requireContext()
     when (val action = arguments.text("action")?.trim()?.lowercase()) {

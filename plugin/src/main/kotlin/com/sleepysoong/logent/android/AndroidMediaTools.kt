@@ -13,6 +13,7 @@ import com.sleepysoong.logent.plugin.ToolResult
 import com.sleepysoong.logent.plugin.text
 import com.sleepysoong.logent.plugin.integer
 import java.time.ZoneId
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -137,20 +138,38 @@ internal suspend fun AndroidTools.location(arguments: JsonObject): ToolResult = 
     }
 }
 
-private fun hasLocationPermission(context: Context): Boolean =
+private fun hasAnyLocationPermission(context: Context): Boolean =
     context.checkSelfPermission(AndroidPermissions.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
         context.checkSelfPermission(AndroidPermissions.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
 private suspend fun AndroidTools.ensureLocationPermission(context: Context): ToolResult? {
-    if (hasLocationPermission(context)) return null
+    if (hasAnyLocationPermission(context)) return null
     val host = hostOrNull() ?: return missingHost()
-    host.requestAndroidPermission(AndroidPermissions.ACCESS_FINE_LOCATION)
-    if (hasLocationPermission(context)) return null
-    host.requestAndroidPermission(AndroidPermissions.ACCESS_COARSE_LOCATION)
-    if (hasLocationPermission(context)) return null
-    return toolError(
-        "위치 권한이 필요해요. 설정 → 앱 → Logent → 권한에서 위치를 허용해 주세요.",
+    return ensureLocationPermissionWith(
+        hasAnyLocationPermission = { hasAnyLocationPermission(context) },
+        requestPermission = { host.requestAndroidPermission(it) },
     )
+}
+
+/**
+ * 위치 권한을 한 번만 요청하고, 실패·거부 시 두 번째 대화상자를 띄우지 않아요.
+ * Android 12 이상에서는 코어가 정확한 위치와 대략적인 위치를 함께 요청해요.
+ */
+internal suspend fun ensureLocationPermissionWith(
+    hasAnyLocationPermission: () -> Boolean,
+    requestPermission: suspend (String) -> Result<Boolean>,
+): ToolResult? {
+    if (hasAnyLocationPermission()) return null
+    val outcome = requestPermission(AndroidPermissions.ACCESS_FINE_LOCATION)
+    outcome.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+    if (hasAnyLocationPermission()) return null
+    val reason = outcome.exceptionOrNull()?.message?.trim()?.takeIf { it.isNotEmpty() }
+    val message = if (reason != null) {
+        "위치 권한을 얻지 못했어요. ($reason) 설정 → 앱 → Logent → 권한에서 위치를 허용해 주세요."
+    } else {
+        "위치 권한이 필요해요. 설정 → 앱 → Logent → 권한에서 위치를 허용해 주세요."
+    }
+    return toolError(message)
 }
 
 private suspend fun AndroidTools.lastLocation(context: Context): ToolResult {

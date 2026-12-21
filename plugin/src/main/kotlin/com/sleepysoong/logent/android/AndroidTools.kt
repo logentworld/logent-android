@@ -39,24 +39,45 @@ internal class AndroidTools(private val hostProvider: () -> PluginHost?) {
 
     /**
      * 런타임 권한을 실행 시점에 확인하고, 없으면 호스트 화면에서 요청해요.
-     * 거부되면 기능별 설정 안내를 오류로 돌려줘요.
+     * 실패·거부 시 호스트가 돌려준 이유와 기능별 설정 안내를 오류로 돌려줘요.
      */
     internal suspend fun ensurePermission(permission: String, guidance: String): ToolResult? {
         val host = hostOrNull() ?: return MISSING_HOST_RESULT
         val context = host.androidContext as? Context ?: return MISSING_HOST_RESULT
-        if (context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) return null
-        host.requestAndroidPermission(permission)
-        if (context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) return null
-        return ToolResult(
-            "${permissionLabel(permission)} 권한이 필요해요. $guidance",
-            isError = true,
+        return ensurePermissionWith(
+            permission = permission,
+            guidance = guidance,
+            isGranted = { context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED },
+            requestPermission = { host.requestAndroidPermission(it) },
         )
     }
 
-    /** WRITE_SETTINGS는 런타임 권한이 아니라 특수 권한이라 별도 안내가 필요해요. */
+    /** WRITE_SETTINGS는 런타임 권한이 아니라 특수 권한이라 설정 화면을 열어 안내해요. */
     internal fun canWriteSystemSettings(context: Context): Boolean = Settings.System.canWrite(context)
 
-    internal fun writeSettingsDenied(): ToolResult = WRITE_SETTINGS_DENIED_RESULT
+    internal fun writeSettingsDenied(context: Context): ToolResult {
+        val launchFailure = runCatching {
+            start(writeSettingsPlan(context.packageName))
+        }.fold(
+            onSuccess = { it?.text },
+            onFailure = { it.message ?: it.javaClass.simpleName },
+        )
+        return if (launchFailure == null) {
+            ToolResult(
+                "시스템 설정 변경 권한이 없어 이 값을 바꿀 수 없어요. " +
+                    "시스템 설정 변경 권한 화면을 열었어요. Logent를 허용한 뒤 다시 시도해 주세요. " +
+                    "(설정 → 앱 → 특수 권한 → 시스템 설정 변경)",
+                isError = true,
+            )
+        } else {
+            ToolResult(
+                "시스템 설정 변경 권한이 없어 이 값을 바꿀 수 없고, 권한 화면도 열지 못했어요. ($launchFailure) " +
+                    "설정 → 앱 → 특수 권한 → 시스템 설정 변경에서 Logent를 허용해 주세요. " +
+                    "(android.settings.action.MANAGE_WRITE_SETTINGS)",
+                isError = true,
+            )
+        }
+    }
 
     /**
      * 계획을 실제 Intent로 만들어 실행해요. 실행에 성공하면 null, 실패하면 오류를 돌려줘요.
@@ -129,12 +150,28 @@ private val MISSING_HOST_RESULT = ToolResult(
     isError = true,
 )
 
-private val WRITE_SETTINGS_DENIED_RESULT = ToolResult(
-    "시스템 설정 변경 권한이 없어 이 값을 바꿀 수 없어요. " +
-        "설정 → 앱 → 특수 권한 → 시스템 설정 변경에서 Logent를 허용해 주세요. " +
-        "(android.settings.action.MANAGE_WRITE_SETTINGS)",
-    isError = true,
-)
+/**
+ * 런타임 권한 요청 결과를 검사해 의미 있는 실패 이유를 보존해요.
+ * Android Context 없이 JVM 단위 테스트로도 흐름을 검증할 수 있게 분리했어요.
+ */
+internal suspend fun ensurePermissionWith(
+    permission: String,
+    guidance: String,
+    isGranted: () -> Boolean,
+    requestPermission: suspend (String) -> Result<Boolean>,
+): ToolResult? {
+    if (isGranted()) return null
+    val outcome = requestPermission(permission)
+    outcome.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+    if (isGranted()) return null
+    val reason = outcome.exceptionOrNull()?.message?.trim()?.takeIf { it.isNotEmpty() }
+    val message = if (reason != null) {
+        "${permissionLabel(permission)} 권한을 얻지 못했어요. ($reason) $guidance"
+    } else {
+        "${permissionLabel(permission)} 권한이 필요해요. $guidance"
+    }
+    return ToolResult(message, isError = true)
+}
 
 internal fun toolError(message: String): ToolResult = ToolResult(message, isError = true)
 

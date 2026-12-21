@@ -143,6 +143,9 @@ class AndroidIntentPlansTest {
         val plan = writeSettingsPlan("com.test")
         assertEquals(AndroidIntents.ACTION_MANAGE_WRITE_SETTINGS, plan.action)
         assertEquals("package:com.test", plan.data)
+        assertTrue("write_settings" in SETTINGS_KEYS)
+        assertEquals(plan, settingsPlan("write_settings", "com.test"))
+        assertEquals(plan, settingsPlan("WRITE_SETTINGS", "com.test"))
     }
 
     @Test

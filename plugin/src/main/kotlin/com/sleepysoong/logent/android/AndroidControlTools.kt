@@ -220,7 +220,7 @@ private fun AndroidTools.setWallpaperColor(context: Context, arguments: JsonObje
 }
 
 private fun AndroidTools.setBrightness(context: Context, arguments: JsonObject): ToolResult {
-    if (!canWriteSystemSettings(context)) return writeSettingsDenied()
+    if (!canWriteSystemSettings(context)) return writeSettingsDenied(context)
     val percent = arguments.integer("percent")
         ?: return toolError("percent가 필요해요. 0~100 사이 정수로 알려 주세요.")
     if (percent !in 0..100) return toolError("percent는 0~100 사이여야 해요.")
@@ -238,7 +238,7 @@ private fun AndroidTools.setBrightness(context: Context, arguments: JsonObject):
 }
 
 private fun AndroidTools.setRotation(context: Context, arguments: JsonObject): ToolResult {
-    if (!canWriteSystemSettings(context)) return writeSettingsDenied()
+    if (!canWriteSystemSettings(context)) return writeSettingsDenied(context)
     val mode = arguments.text("mode")?.trim()?.lowercase() ?: "auto"
     val resolver = context.contentResolver
     val changed = when (mode) {

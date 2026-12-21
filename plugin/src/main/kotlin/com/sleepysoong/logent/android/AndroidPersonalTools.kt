@@ -260,7 +260,7 @@ private suspend fun AndroidTools.listSms(context: Context, arguments: JsonObject
             "Logent가 기본 문자 앱이 아니면 Android가 문자 읽기를 제한할 수 있어요.",
     )?.let { return it }
     val cursor = context.contentResolver.query(
-        Telephony.Sms.Inbox.CONTENT_URI,
+        Telephony.Sms.CONTENT_URI,
         SMS_PROJECTION,
         selection,
         selectionArgs,

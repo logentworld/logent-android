@@ -7,7 +7,7 @@ Logent에 Android 공통 기기 기능을 제공하는 독립 `.lpg` 플러그�
 - 플러그인 id: `com.sleepysoong.logent.android`
 - 플러그인 key: `sleepysoong:android`
 - 구현 클래스: `com.sleepysoong.logent.android.AndroidPlugin`
-- 공개 API: `com.sleepysoong.logent:logent-plugin-api`의 Android Context·권한 계약(4.5.0 기준)
+- 공개 API: `com.sleepysoong.logent:logent-plugin-api`의 Android Context·권한 계약(5.0.1 기준)
 - `logent-plugin.json`의 `entry`와 실제 구현 클래스 이름이 같아야 해요.
 
 ## 지원 기능
@@ -20,9 +20,9 @@ Logent에 Android 공통 기기 기능을 제공하는 독립 `.lpg` 플러그�
 | `android_contacts` | `WRITE` | 비공개 | 연락처 검색·편집 화면·연락처 앱 열기. |
 | `android_calendar` | `WRITE` | 비공개 | 일정 조회·편집 화면·캘린더 앱 열기. |
 | `android_sms` | `WRITE` | 비공개 | 문자 조회·전송·작성 화면·기본 문자 앱 열기. |
-| `android_location` | `READ_ONLY` | 비공개 | 마지막으로 알려진 위치·위치 설정 화면. |
+| `android_location` | `UI` | 비공개 | 마지막으로 알려진 위치·위치 설정 화면. |
 | `android_media` | `WRITE` | 비공개 | 사진·동영상·오디오 조회, 갤러리·카메라·미디어 열기. |
-| `android_notifications` | `READ_ONLY` | 비공개 | 방해 금지 접근 상태·앱 알림 설정·DND 설정 화면. |
+| `android_notifications` | `UI` | 비공개 | 방해 금지 접근 상태·앱 알림 설정·DND 설정 화면. |
 
 모든 도구는 `action`을 필수로 받아요. 변경 동작은 `WRITE`로 선언하고, 파일·연락처·문자처럼
 개인 데이터를 다루는 도구는 서브에이전트에 노출하지 않아요(`childVisible = false`).
@@ -53,11 +53,11 @@ Logent에 Android 공통 기기 기능을 제공하는 독립 `.lpg` 플러그�
 - `brightness_set`: `percent`(0~100). `WRITE_SETTINGS` 특수 권한이 필요해요.
 - `rotation_set`: `auto`/`portrait`/`landscape`. `WRITE_SETTINGS` 특수 권한이 필요해요.
 - `open_settings`: `settings`에 `sound`, `display`, `battery`, `security`, `notifications`,
-  `location`, `wifi`, `bluetooth`, `apps`, `dnd`, `accessibility`, `developer`, `storage`.
+  `location`, `wifi`, `bluetooth`, `apps`, `dnd`, `accessibility`, `developer`, `storage`, `write_settings`.
 
 밝기·회전은 `Settings.System.canWrite`를 확인해요. 없으면 값을 바꾸지 않고
-`설정 → 앱 → 특수 권한 → 시스템 설정 변경` 안내와 `android.settings.action.MANAGE_WRITE_SETTINGS`
-액션을 오류로 돌려줘요. 몰래 우회하지 않아요.
+시스템 설정 변경 권한 화면(`android.settings.action.MANAGE_WRITE_SETTINGS`)을 열어
+사용자가 허용할 수 있게 안내해요. 몰래 우회하지 않아요.
 
 ### `android_apps`
 
@@ -68,7 +68,7 @@ Logent에 Android 공통 기기 기능을 제공하는 독립 `.lpg` 플러그�
 - `store`: `market://details?id=…`. Play 스토어가 없으면 웹 페이지로 폴백해요.
 - `search`: `market://search?q=…`. Play 스토어가 없으면 웹 검색으로 폴백해요.
 
-설치 앱 목록은 `PackageManager.getInstalledApplications(0)`을 써요. Android 11 이상의 패키지
+설치 앱 목록은 `PackageManager.getInstalledPackages(0)`을 써요. Android 11 이상의 패키지
 가시성은 코어 앱이 선언한 `QUERY_ALL_PACKAGES`에 기대요.
 
 ### `android_contacts`
@@ -101,7 +101,8 @@ Logent에 Android 공통 기기 기능을 제공하는 독립 `.lpg` 플러그�
 ### `android_location`
 
 - `last`: `LocationManager.getLastKnownLocation`으로 GPS·Network·Passive 중 가장 최근 위치를 읽어요.
-  `ACCESS_FINE_LOCATION`을 먼저 요청하고, 거부되면 `ACCESS_COARSE_LOCATION`을 요청해요.
+  위치 권한이 없으면 `ACCESS_FINE_LOCATION`을 한 번 요청하고(Android 12 이상에서는 코어가 대략적 위치와 함께 요청해요),
+  정확한 위치·대략적 위치 중 하나라도 허용되면 그대로 사용해요. 실패하거나 거부되면 두 번째 요청 없이 이유와 설정 안내를 돌려줘요.
   실시간 측위나 FusedLocationProvider는 쓰지 않아요.
 - `open_settings`: 위치 설정 화면을 열어요.
 
@@ -139,18 +140,19 @@ Logent에 Android 공통 기기 기능을 제공하는 독립 `.lpg` 플러그�
 | `READ_MEDIA_VIDEO` | `android_media videos` | 동영상 접근 설정 안내를 오류로 반환해요. |
 | `READ_MEDIA_AUDIO` | `android_media audio` | 오디오 접근 설정 안내를 오류로 반환해요. |
 | `READ_EXTERNAL_STORAGE` | Android 12 이하 미디어 조회 | 저장소 읽기 설정 안내를 오류로 반환해요. |
-| `ACCESS_FINE_LOCATION` | `android_location last` | 대략적 위치 권한을 이어서 요청하고, 둘 다 거부되면 위치 설정 안내를 반환해요. |
-| `ACCESS_COARSE_LOCATION` | `android_location last` | 위치 설정 안내를 오류로 반환하고 좌표를 만들지 않아요. |
+| `ACCESS_FINE_LOCATION` | `android_location last` | 정확한 위치·대략적 위치 모두 허용되지 않으면 실패 이유와 위치 설정 안내를 반환하고 재요청하지 않아요. |
+| `ACCESS_COARSE_LOCATION` | `android_location last` | 대략적 위치만 허용되어도 마지막 위치를 읽을 수 있고, 거부되면 위치 설정 안내를 오류로 반환해요. |
 
 특수 권한과 일반 권한은 따로 안내해요.
 
 - `WRITE_SETTINGS`: 밝기·회전 변경에 필요해요. `Settings.System.canWrite`가 false면
-  `설정 → 앱 → 특수 권한 → 시스템 설정 변경`과 `ACTION_MANAGE_WRITE_SETTINGS`를 안내해요.
+  `ACTION_MANAGE_WRITE_SETTINGS` 화면을 열어 안내하고 값을 바꾸지 않아요.
 - 방해 금지 접근: `NotificationManager.isNotificationPolicyAccessGranted`가 false면 DND 필터를
   읽지 않고 설정 안내만 돌려줘요.
 - `SET_WALLPAPER`·`VIBRATE`·`FLASHLIGHT`: 설치 시 부여되는 일반 권한이에요. 기기 정책이 막으면
   `SecurityException`을 해요체 오류로 바꿔요.
-- `QUERY_ALL_PACKAGES`: 앱 목록 가시성을 위해 코어가 선언해요. 플러그인은 선언하지 않아요.
+- `QUERY_ALL_PACKAGES`: 앱 목록 가시성을 위해 코어 앱 매니페스트가 선언해요. 플러그인 모듈
+  매니페스트에도 lint 계약 검사를 위해 함께 적어 두어요.
 
 권한 요청은 사용자 화면에서 이뤄지며, 플러그인이 권한을 스스로 부여하거나 거부를 우회하지 않아요.
 

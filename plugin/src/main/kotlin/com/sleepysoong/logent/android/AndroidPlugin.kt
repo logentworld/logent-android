@@ -57,7 +57,7 @@ class AndroidPlugin : LogentPlugin {
                     name = "android_control",
                     description = "Android 기기를 제어한다: 손전등, 음량, 클립보드, 진동, 단색 배경화면, " +
                         "화면 밝기·회전, 시스템 설정 화면 열기. 밝기·회전은 WRITE_SETTINGS 특수 권한이 " +
-                        "필요하고, 없으면 임의로 우회하지 않고 설정 안내를 돌려준다. action은 필수다.",
+                        "필요하고, 없으면 임의로 우회하지 않고 시스템 설정 변경 권한 화면을 열어 안내한다. action은 필수다.",
                     required = listOf("action"),
                 ) {
                     stringProperty(
@@ -183,7 +183,7 @@ class AndroidPlugin : LogentPlugin {
                 ) {
                     stringProperty("action", "last 또는 open_settings", listOf("last", "open_settings"))
                 },
-                access = setOf(ToolAccess.READ_ONLY),
+                access = setOf(ToolAccess.UI),
                 childVisible = false,
                 label = "위치",
             ) { arguments, _ -> android.location(arguments) },
@@ -219,7 +219,7 @@ class AndroidPlugin : LogentPlugin {
                     stringProperty("action", "status 또는 open_settings", listOf("status", "open_settings"))
                     stringProperty("target", "open_settings 대상: app(이 앱 알림) 또는 dnd", listOf("app", "dnd"))
                 },
-                access = setOf(ToolAccess.READ_ONLY),
+                access = setOf(ToolAccess.UI),
                 childVisible = false,
                 label = "알림",
             ) { arguments, _ -> android.notifications(arguments) },

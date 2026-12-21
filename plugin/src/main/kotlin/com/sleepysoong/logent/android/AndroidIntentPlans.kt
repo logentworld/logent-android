@@ -218,18 +218,17 @@ internal fun notificationSettingsPlan(target: String, appPackage: String): Inten
     }
 
 /** `android_control`의 open_settings 대상을 시스템 설정 액션으로 바꿔요. */
-internal fun settingsPlan(key: String, appPackage: String): IntentPlan? {
-    val normalized = key.lowercase()
-    if (normalized == "notifications") {
-        return IntentPlan(
+internal fun settingsPlan(key: String, appPackage: String): IntentPlan? =
+    when (val normalized = key.lowercase()) {
+        "notifications" -> IntentPlan(
             action = AndroidIntents.ACTION_APP_NOTIFICATION_SETTINGS,
             extras = listOf(IntentExtra.Text(AndroidIntents.EXTRA_APP_PACKAGE, appPackage)),
         )
+        "write_settings" -> writeSettingsPlan(appPackage)
+        else -> STATIC_SETTINGS_PLANS[normalized]
     }
-    return STATIC_SETTINGS_PLANS[normalized]
-}
 
 internal val SETTINGS_KEYS = listOf(
     "sound", "display", "battery", "security", "notifications", "location", "wifi",
-    "bluetooth", "apps", "dnd", "accessibility", "developer", "storage",
+    "bluetooth", "apps", "dnd", "accessibility", "developer", "storage", "write_settings",
 )
